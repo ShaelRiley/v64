@@ -1,69 +1,52 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import * as raster from "../prototype/js/raster-corpus.mjs";
 import * as proxy from "../prototype/js/raster-source-frames.mjs";
 
-function depthEntry() {
-  return {
-    id: "generated-depth",
-    structuralClass: "3d-animation",
-    source: {
-      kind: "generated-plate",
-      generatorId: "synthetic-3d-orbit",
-      sha256: "693d8907cd856d36d31633ddca3ab8df7137049638070a5c832c796355264866",
-      origin: "V64 synthetic depth plate",
-      license: "CC0-1.0",
-      framerate: 24,
-      videoFilter: "scale=640:360:flags=neighbor,zoompan=z='1.04+0.035*sin(on*PI/30)':x='iw/2-(iw/zoom/2)+8*sin(on*PI/19)':y='ih/2-(ih/zoom/2)+5*cos(on*PI/23)':d=1:s=640x360:fps=24"
-    },
-    grid: { columns: 40, rows: 11 },
-    paletteDepth: 16,
-    paletteAsset: "V64-P256-CANDIDATE-1",
-    cadence: "12",
-    maximumSeconds: 2,
-    temporalStability: 0.48
-  };
+const tranche = JSON.parse(readFileSync(new URL("../bench/corpus/human-raster-tranche-2-manifest.json", import.meta.url), "utf8"));
+
+for (const group of ["depth-40", "monochrome-40", "screen-40"]) {
+  test(`${group} retains deterministic motion across both palettes`, () => {
+    assert.equal(typeof raster.analyzeRasterEntry, "function");
+    const pair = tranche.entries.filter((entry) => entry.review.group === group);
+    assert.equal(pair.length, 2);
+    assert.notEqual(pair[0].paletteAsset, pair[1].paletteAsset);
+    const results = pair.map((entry) => {
+      assert.equal(entry.source.kind, "generated-plate");
+      const result = raster.analyzeRasterEntry(entry);
+      assert.equal(result.frames.length, 24, entry.id);
+      assert.equal(result.sourceSha256, entry.source.sha256);
+      assert.equal(result.analysisMetrics.comparedCells, 23 * 40 * 11);
+      assert.ok(result.analysisMetrics.changedCells > 0, entry.id);
+      assert.deepEqual(raster.analyzeRasterEntry(entry).frames, result.frames);
+      return result;
+    });
+    assert.equal(results[0].sourceSha256, results[1].sourceSha256);
+    assert.notDeepEqual(results[0].frames, results[1].frames);
+  });
+
+  test(`${group} proxy frames retain motion and respect shorter durations`, () => {
+    assert.equal(typeof proxy.decodeRasterEntryProxyFrames, "function");
+    const entry = tranche.entries.find((item) => item.id === `${group}-baseline`);
+    assert.ok(entry);
+    const full = proxy.decodeRasterEntryProxyFrames(entry);
+    assert.equal(full.frames.length, 24);
+    assert.equal(full.sourceSha256, entry.source.sha256);
+    assert.ok(full.frames.some((frame) => !frame.equals(full.frames[0])));
+    assert.deepEqual(proxy.decodeRasterEntryProxyFrames(entry).frames, full.frames);
+    const short = proxy.decodeRasterEntryProxyFrames({ ...entry, maximumSeconds: 0.5 });
+    assert.equal(short.frames.length, 6);
+    assert.deepEqual(short.frames, full.frames.slice(0, 6));
+  });
 }
 
-test("generated depth plate produces deterministic motion for both palettes", () => {
-  assert.equal(typeof raster.analyzeRasterEntry, "function");
-  const entry = depthEntry();
-  const baseline = raster.analyzeRasterEntry(entry);
-  assert.equal(baseline.frames.length, 24);
-  assert.equal(baseline.sourceSha256, entry.source.sha256);
-  assert.equal(baseline.analysisMetrics.comparedCells, 23 * 40 * 11);
-  assert.ok(baseline.analysisMetrics.changedCells > 0);
-  assert.deepEqual(raster.analyzeRasterEntry(entry).frames, baseline.frames);
-
-  const candidate = raster.analyzeRasterEntry({
-    ...entry,
-    paletteAsset: "V64-P256-HYPERREAL-CANDIDATE-3"
-  });
-  assert.equal(candidate.frames.length, 24);
-  assert.equal(candidate.sourceSha256, baseline.sourceSha256);
-  assert.notDeepEqual(candidate.frames, baseline.frames);
-});
-
-test("generated proxy frames follow the requested duration and retain motion", () => {
-  assert.equal(typeof proxy.decodeRasterEntryProxyFrames, "function");
-  const entry = depthEntry();
-  const full = proxy.decodeRasterEntryProxyFrames(entry);
-  assert.equal(full.frames.length, 24);
-  assert.ok(full.frames.some((frame) => !frame.equals(full.frames[0])));
-  const short = proxy.decodeRasterEntryProxyFrames({ ...entry, maximumSeconds: 0.5 });
-  assert.equal(short.frames.length, 6);
-  assert.deepEqual(short.frames, full.frames.slice(0, 6));
-});
-
-test("generated plates require a deterministic video treatment", () => {
+test("generated plates require deterministic video treatment", () => {
   assert.equal(typeof raster.validateRasterCorpusManifest, "function");
-  const entry = depthEntry();
+  const manifest = raster.validateRasterCorpusManifest(tranche);
+  const entry = manifest.entries.find((item) => item.source.kind === "generated-plate");
+  assert.ok(entry);
   delete entry.source.videoFilter;
-  assert.throws(() => raster.validateRasterCorpusManifest({
-    format: raster.RASTER_CORPUS_MANIFEST_VERSION,
-    id: "generated-still-regression",
-    title: "Generated still regression",
-    scope: "Generated plate treatment validation",
-    entries: [entry]
-  }), /deterministic still treatment/);
+  assert.throws(() => raster.validateRasterCorpusManifest(manifest),
+    /deterministic still treatment/);
 });

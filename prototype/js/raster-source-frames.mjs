@@ -42,7 +42,6 @@ function sourceMaterial(source, baseDirectory) {
 function sourceInputArguments(source, sourcePath) {
   if (source.kind === "generated-plate") {
     return [
-      "-loop", "1",
       "-framerate", String(source.framerate),
       "-f", "image2pipe",
       "-vcodec", "ppm",
@@ -55,10 +54,12 @@ function sourceInputArguments(source, sourcePath) {
   return ["-i", sourcePath];
 }
 
-function sourceFilters(source) {
-  return source.kind === "local-still" || source.kind === "generated-plate"
-    ? [source.videoFilter]
-    : [];
+function sourceFilters(source, maximumSeconds) {
+  if (source.kind === "generated-plate") {
+    // The input pipe cannot rewind. Extend the decoded plate before applying motion.
+    return [`tpad=stop_mode=clone:stop_duration=${maximumSeconds}`, source.videoFilter];
+  }
+  return source.kind === "local-still" ? [source.videoFilter] : [];
 }
 
 export function decodeRasterEntryProxyFrames(entry, options = {}) {
@@ -74,7 +75,7 @@ export function decodeRasterEntryProxyFrames(entry, options = {}) {
   const width = entry.grid.columns * 4;
   const height = entry.grid.rows * 8;
   const filters = [
-    ...sourceFilters(entry.source),
+    ...sourceFilters(entry.source, entry.maximumSeconds),
     `fps=${cadence.numerator}/${cadence.denominator}`,
     `scale=${width}:${height}:flags=area`
   ];

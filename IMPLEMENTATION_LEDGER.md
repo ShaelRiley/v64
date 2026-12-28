@@ -197,6 +197,34 @@ remains the compatibility and simplicity baseline. The next mandatory gate is
 Rust and WebAssembly golden-state and resource agreement before final command
 and entropy selection.
 
+### Generated raster plate motion
+
+Agent-authored correction for generated PPM input in raster analysis and
+proxy decoding. FFmpeg extends the decoded plate before applying the
+manifest motion filter. Existing duration and cadence controls remain in
+place. Local video and local still handling are unchanged.
+
+Supplied local measurements for implementation commit
+`f7860919965c0c2ef7eb8d7bc1ca8a9e39804bb7` used macOS 26.3.1 arm64,
+Node 23.7.0 and FFmpeg 8.1.2 with Node native addons disabled.
+Subsequent revisions changed only regression coverage and documentation.
+
+- The tranche 2 raster benchmark processed all 14 lanes with 24 frames each.
+  Packed and selected raw DEFLATE totals were 175,507 and 150,004 bytes.
+  These totals compare encoding strategies within the corrected implementation.
+- Canonical selection SHA-256
+  `d04a926b5679976e2186f58374c2c84696809e9998a3c022e5ba46c5e7828f62`.
+- A separate local motion check reported repeatable output and changed cells
+  for all six generated lanes. Depth, monochrome and screen capture had
+  23, 24 and 11 distinct frames respectively under both palettes.
+- Regenerating the three plates reproduced their manifest hashes. All eight
+  Hyper Real palette JSON definitions matched the tracked definitions, RGB
+  hashes matched their recorded values, and candidate 2 RGB bytes matched
+  the tracked file exactly.
+
+These measurements cover one platform and FFmpeg build. Raw raster hashes
+and timings may vary across builds.
+
 ### Encoder profile metadata
 
 - [x] Add deterministic `V64-ENCODER-PROFILE-1` JSON carried in optional `META`.

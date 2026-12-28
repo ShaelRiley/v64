@@ -476,6 +476,22 @@ AURN/SILN audio presentation, genuine blinded AM1 speech listening, and
 Windows/macOS packaging remain open gates. Reproducible release evidence is
 retained under `bench/results/first-playable-release/`.
 
+### Video64 Drop batch output names
+
+- [x] Reserve resolved input paths before assigning outputs in `plan` and
+  `enqueueDropInputs`. For `movie.mp4` and `movie.v64`, the planner selects
+  `movie.2.v64` and `movie.encoded.v64`.
+- [x] Check the native queue after restoring job state on later drops. A
+  conflicting queued or failed job can move to a free output. Running and
+  completed destinations stay fixed. Keep removed `.v64` sources reserved
+  until the queue is empty, using the repeatable `plan --reserve-path` option.
+- [x] If a removal leaves gaps in numbered outputs, retry a conflicting
+  plan with retained destinations reserved. Keep preview IDs distinct and
+  pause automatic encoding if a dropped file cannot be added.
+
+These checks compare resolved path names. They do not inspect filesystem
+aliases or change the single-file `encode` command.
+
 ## Phase 5 — VLC
 
 - [ ] Pin a supported VLC release and install its development SDK.

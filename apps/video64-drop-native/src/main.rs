@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::too_many_lines)]
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::env;
 use std::error::Error;
 use std::ffi::OsString;
@@ -162,6 +162,7 @@ struct ShellState {
     settings: ShellSettings,
     focus: Control,
     jobs: Vec<ShellJob>,
+    removed_sources: HashSet<PathBuf>,
     selected: usize,
     batch_active: bool,
     notice: String,
@@ -174,6 +175,7 @@ impl Default for ShellState {
             settings: ShellSettings::default(),
             focus: Control::Cadence,
             jobs: Vec::new(),
+            removed_sources: HashSet::new(),
             selected: 0,
             batch_active: false,
             notice: "Drop video files into the window".to_owned(),
@@ -412,12 +414,17 @@ fn plan_jobs(
     core: &CoreConfig,
     settings: &ShellSettings,
     inputs: &[PathBuf],
+    reserved: &HashSet<PathBuf>,
 ) -> Result<Vec<ShellJob>, String> {
     if inputs.is_empty() {
         return Ok(Vec::new());
     }
     let mut arguments = vec![OsString::from("plan")];
     arguments.extend(inputs.iter().map(|path| path.as_os_str().to_owned()));
+    for path in reserved {
+        arguments.push(OsString::from("--reserve-path"));
+        arguments.push(path.as_os_str().to_owned());
+    }
     arguments.extend(settings.cli_arguments().into_iter().map(OsString::from));
     let output = core_output(core, &arguments)?;
     if !output.status.success() {
@@ -499,7 +506,7 @@ fn queue_snapshot(
     inputs: &[PathBuf],
 ) -> Result<(ShellSettings, Vec<ShellJob>), String> {
     let settings = ShellSettings::default();
-    let mut jobs = plan_jobs(core, &settings, inputs)?;
+    let mut jobs = plan_jobs(core, &settings, inputs, &HashSet::new())?;
     for job in &mut jobs {
         inspect_job(core, &settings, job);
     }
@@ -761,6 +768,78 @@ fn run_windowed(
     Ok(())
 }
 
+fn plan_queue_update(
+    core: &CoreConfig,
+    state: &ShellState,
+    settings: &ShellSettings,
+    inputs: &[PathBuf],
+) -> Result<Vec<ShellJob>, String> {
+    let plan = plan_jobs(core, settings, inputs, &state.removed_sources)?;
+    if let Some(jobs) = merge_queue_plan(&state.jobs, plan)? {
+        return Ok(jobs);
+    }
+
+    // Removing a job can leave gaps in numbered outputs. If the fresh plan
+    // reused a retained destination, allocate again with those names reserved.
+    let mut reserved = state.removed_sources.clone();
+    reserved.extend(state.jobs.iter().map(|job| job.output.clone()));
+    let plan = plan_jobs(core, settings, inputs, &reserved)?;
+    merge_queue_plan(&state.jobs, plan)?.ok_or_else(|| "Queue path conflict".to_owned())
+}
+
+fn merge_queue_plan(
+    existing: &[ShellJob],
+    mut planned: Vec<ShellJob>,
+) -> Result<Option<Vec<ShellJob>>, String> {
+    let mut paths = planned
+        .iter()
+        .map(|job| job.input.clone())
+        .collect::<HashSet<_>>();
+    if planned.len() < existing.len() || paths.len() != planned.len() {
+        return Err("Queue plan omitted or duplicated an input".to_owned());
+    }
+    for old in existing {
+        if matches!(old.status, JobStatus::Running | JobStatus::Completed)
+            && paths.contains(&old.output)
+        {
+            return Err(format!("{} is already an output", old.output.display()));
+        }
+    }
+
+    // Workers refer to jobs by index and preview directories use their IDs.
+    let mut ids = existing
+        .iter()
+        .map(|job| job.id.clone())
+        .collect::<HashSet<_>>();
+    let mut next_id = planned.len() + 1;
+    for (index, job) in planned.iter_mut().enumerate() {
+        if let Some(old) = existing.get(index) {
+            if old.input != job.input {
+                return Err("Queue plan changed the order of existing inputs".to_owned());
+            }
+            if matches!(old.status, JobStatus::Queued | JobStatus::Failed)
+                && paths.contains(&old.output)
+            {
+                *job = ShellJob {
+                    output: job.output.clone(),
+                    ..old.clone()
+                };
+            } else {
+                job.clone_from(old);
+            }
+        } else {
+            while !ids.insert(job.id.clone()) {
+                job.id = format!("drop-{next_id:04}");
+                next_id += 1;
+            }
+        }
+        if !paths.insert(job.output.clone()) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(planned))
+}
+
 fn add_inputs(
     core: &CoreConfig,
     state: &mut ShellState,
@@ -774,23 +853,10 @@ fn add_inputs(
         .iter()
         .map(|job| job.input.clone())
         .collect::<Vec<_>>();
-    for input in inputs {
-        if !all_inputs.contains(&input) {
-            all_inputs.push(input);
-        }
-    }
-    let old_jobs = state
-        .jobs
-        .drain(..)
-        .map(|job| (job.input.clone(), job))
-        .collect::<HashMap<_, _>>();
-    let mut planned = plan_jobs(core, &state.settings, &all_inputs)?;
-    for job in &mut planned {
-        if let Some(existing) = old_jobs.get(&job.input) {
-            *job = existing.clone();
-        } else {
-            inspect_job(core, &state.settings, job);
-        }
+    all_inputs.extend(inputs);
+    let mut planned = plan_queue_update(core, state, &state.settings, &all_inputs)?;
+    for job in &mut planned[state.jobs.len()..] {
+        inspect_job(core, &state.settings, job);
     }
     state.jobs = planned;
     state.selected = if state.jobs.is_empty() {
@@ -806,7 +872,9 @@ fn add_inputs(
 fn handle_dropped_file(core: &CoreConfig, state: &mut ShellState, input: PathBuf) {
     let label = file_label(&input);
     if let Err(error) = add_inputs(core, state, vec![input]) {
-        state.notice = format!("Could not add {label}: {error}");
+        // The rejected input may still be a pending destination.
+        state.batch_active = false;
+        state.notice = format!("Queue paused. Could not add {label}: {error}");
     }
 }
 
@@ -819,7 +887,8 @@ fn adjust_settings(core: &CoreConfig, state: &mut ShellState, direction: i8, wor
         "Settings are locked after encoding starts".clone_into(&mut state.notice);
         return;
     }
-    if !state.settings.adjust(state.focus, direction) {
+    let mut settings = state.settings.clone();
+    if !settings.adjust(state.focus, direction) {
         return;
     }
     let inputs = state
@@ -827,8 +896,9 @@ fn adjust_settings(core: &CoreConfig, state: &mut ShellState, direction: i8, wor
         .iter()
         .map(|job| job.input.clone())
         .collect::<Vec<_>>();
-    match plan_jobs(core, &state.settings, &inputs) {
+    match plan_queue_update(core, state, &settings, &inputs) {
         Ok(mut jobs) => {
+            state.settings = settings;
             for job in &mut jobs {
                 inspect_job(core, &state.settings, job);
             }
@@ -925,7 +995,13 @@ fn remove_selected(state: &mut ShellState) {
         .get(state.selected)
         .is_some_and(|job| matches!(job.status, JobStatus::Queued | JobStatus::Failed))
     {
-        state.jobs.remove(state.selected);
+        let removed = state.jobs.remove(state.selected);
+        // Removing a source from the queue leaves the file on disk.
+        if state.jobs.is_empty() {
+            state.removed_sources.clear();
+        } else if removed.input.extension().is_some_and(|ext| ext == "v64") {
+            state.removed_sources.insert(removed.input);
+        }
         state.selected = state.selected.min(state.jobs.len().saturating_sub(1));
         state.preview = PreviewState::Empty;
         "Removed selected file".clone_into(&mut state.notice);
@@ -1903,6 +1979,136 @@ fn glyph_rows(character: char) -> [u8; 7] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn planned_queue(inputs: &[&str]) -> (CoreConfig, ShellState) {
+        let core = CoreConfig {
+            node: env::var_os("VIDEO64_DROP_NODE").unwrap_or_else(default_node_path),
+            cli: Path::new(env!("CARGO_MANIFEST_DIR")).join("../video64-drop/cli.mjs"),
+        };
+        let settings = ShellSettings::default();
+        let paths = inputs.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let jobs = plan_jobs(&core, &settings, &paths, &HashSet::new()).unwrap();
+        let state = ShellState {
+            settings,
+            jobs,
+            ..ShellState::default()
+        };
+        (core, state)
+    }
+
+    #[test]
+    fn removal_cannot_make_a_new_drop_reuse_a_retained_output() {
+        for status in [JobStatus::Queued, JobStatus::Running, JobStatus::Completed] {
+            let (core, mut state) = planned_queue(&["a.mp4", "a.v64"]);
+            state.jobs[0].status = status;
+            state.jobs[0].output_bytes = Some(42);
+            state.selected = 1;
+            remove_selected(&mut state);
+            let original = state.jobs[0].to_json();
+            assert!(state.jobs[0].output.ends_with("a.2.v64"));
+
+            add_inputs(&core, &mut state, vec!["a.mkv".into()]).unwrap();
+            assert_eq!(state.jobs.len(), 2);
+            assert_eq!(state.jobs[0].to_json(), original);
+            assert!(state.jobs[1].output.ends_with("a.3.v64"));
+        }
+    }
+
+    #[test]
+    fn later_drop_reassigns_pending_outputs_without_losing_metadata() {
+        let (core, mut state) = planned_queue(&["a.mp4", "a.mkv"]);
+        state.jobs[0].grid = Some((40, 11));
+        state.jobs[1].status = JobStatus::Failed;
+        state.jobs[1].detail = Some("Retry".to_owned());
+        let mut expected = state.jobs.clone();
+        expected[0].output = expected[0].input.with_extension("2.v64");
+        expected[1].output = expected[1].input.with_extension("3.v64");
+
+        add_inputs(&core, &mut state, vec!["a.v64".into()]).unwrap();
+        assert_eq!(state.jobs.len(), 3);
+        assert_eq!(state.jobs[0].to_json(), expected[0].to_json());
+        assert_eq!(state.jobs[1].to_json(), expected[1].to_json());
+        assert!(state.jobs[2].output.ends_with("a.encoded.v64"));
+    }
+
+    #[test]
+    fn later_drop_cannot_redirect_an_active_or_completed_output() {
+        for status in [JobStatus::Running, JobStatus::Completed] {
+            let (core, mut state) = planned_queue(&["a.mp4"]);
+            state.jobs[0].status = status;
+            let original = state.jobs[0].to_json();
+            assert!(add_inputs(&core, &mut state, vec!["a.v64".into()]).is_err());
+            assert_eq!(state.jobs.len(), 1);
+            assert_eq!(state.jobs[0].to_json(), original);
+        }
+    }
+
+    #[test]
+    fn later_drop_protects_a_pending_input_after_a_gap_in_the_output_numbers() {
+        let (core, mut state) = planned_queue(&["a.mp4", "a.mkv", "a.mov", "a.v64"]);
+        remove_selected(&mut state);
+        state.batch_active = true;
+        state.jobs[0].status = JobStatus::Running;
+        state.jobs[0].stage = Some("video_encode".to_owned());
+        let running = state.jobs[0].to_json();
+        assert!(state.jobs[0].output.ends_with("a.3.v64"));
+        assert!(state.jobs[1].output.ends_with("a.4.v64"));
+
+        add_inputs(&core, &mut state, vec!["a.4.v64".into()]).unwrap();
+        assert!(state.batch_active);
+        assert_eq!(state.jobs.len(), 4);
+        assert_eq!(state.jobs[0].to_json(), running);
+        assert_eq!(state.jobs[1].status, JobStatus::Queued);
+        assert!(state.jobs[1].output.ends_with("a.5.v64"));
+        assert!(state.jobs[3].input.ends_with("a.4.v64"));
+        let mut paths = HashSet::new();
+        let mut ids = HashSet::new();
+        for job in &state.jobs {
+            assert!(paths.insert(&job.input));
+            assert!(paths.insert(&job.output));
+            assert!(ids.insert(&job.id));
+        }
+    }
+
+    #[test]
+    fn later_drop_can_share_a_stem_after_the_first_job_is_removed() {
+        let (core, mut state) = planned_queue(&["a.mp4", "a.mkv"]);
+        remove_selected(&mut state);
+        let retained = state.jobs[0].to_json();
+        add_inputs(&core, &mut state, vec!["a.mov".into()]).unwrap();
+        assert_eq!(state.jobs.len(), 2);
+        assert_eq!(state.jobs[0].to_json(), retained);
+        assert_ne!(state.jobs[0].id, state.jobs[1].id);
+        assert_ne!(state.jobs[0].output, state.jobs[1].output);
+    }
+
+    #[test]
+    fn planning_error_preserves_the_original_queue() {
+        let (mut core, mut state) = planned_queue(&["a.mp4"]);
+        let original = state.jobs[0].to_json();
+        core.node = OsString::new();
+        assert!(add_inputs(&core, &mut state, vec!["b.mp4".into()]).is_err());
+        assert_eq!(state.jobs.len(), 1);
+        assert_eq!(state.jobs[0].to_json(), original);
+    }
+
+    #[test]
+    fn failed_drop_stops_automatic_encoding_of_pending_outputs() {
+        let (mut core, mut state) = planned_queue(&["a.mp4", "b.mp4"]);
+        state.batch_active = true;
+        state.jobs[0].status = JobStatus::Running;
+        let original = state.jobs.iter().map(ShellJob::to_json).collect::<Vec<_>>();
+        let input = state.jobs[1].output.clone();
+        core.node = OsString::new();
+
+        handle_dropped_file(&core, &mut state, input);
+        assert!(!state.batch_active);
+        assert!(state.notice.contains("Could not add"));
+        assert_eq!(
+            state.jobs.iter().map(ShellJob::to_json).collect::<Vec<_>>(),
+            original
+        );
+    }
 
     #[test]
     fn options_support_preview_encode_and_windowed_modes() {

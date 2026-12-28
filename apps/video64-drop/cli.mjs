@@ -28,7 +28,11 @@ function parseArguments(args) {
     const key = value.slice(2);
     const next = args[index + 1];
     if (!next || next.startsWith("--")) throw new Error(`Option --${key} requires a value`);
-    options[key] = next;
+    if (key === "reserve-path") {
+      (options[key] ??= []).push(next);
+    } else {
+      options[key] = next;
+    }
     index += 1;
   }
   return { positional, options };
@@ -38,7 +42,8 @@ function usage() {
   return `Video64 Drop application core
 
 Usage:
-  video64-drop plan INPUT... [--output-directory DIR] [encoder options]
+  video64-drop plan INPUT... [--output-directory DIR] [--reserve-path PATH]...
+                           [encoder options]
   video64-drop inspect INPUT [--fps 24] [--columns 80] [--palette 32]
                               [--glyphs 32|64] [--profile balanced]
   video64-drop estimate INPUT [same options]
@@ -98,7 +103,10 @@ async function main() {
     const queue = enqueueDropInputs(
       createDropQueue({ settings: settingsFromOptions(options) }),
       positional,
-      { outputDirectory: options["output-directory"] ?? null }
+      {
+        outputDirectory: options["output-directory"] ?? null,
+        reservedPaths: options["reserve-path"]
+      }
     );
     console.log(JSON.stringify(queue, null, 2));
     return;

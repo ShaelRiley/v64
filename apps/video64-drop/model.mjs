@@ -129,28 +129,47 @@ export function createDropQueue({ settings = {}, jobs = [] } = {}) {
   };
 }
 
-export function enqueueDropInputs(queue, inputPaths, { outputDirectory = null } = {}) {
+export function enqueueDropInputs(queue, inputPaths, {
+  outputDirectory = null,
+  reservedPaths = []
+} = {}) {
   if (queue?.format !== DROP_QUEUE_FORMAT) throw new TypeError("Invalid Video64 Drop queue");
-  const existingInputs = new Set(queue.jobs.map((job) => job.inputPath));
-  const usedOutputs = new Set(queue.jobs.map((job) => job.outputPath));
-  const additions = [];
+  // Reserve every source before choosing outputs, including numbered fallbacks.
+  const protectedPaths = new Set(queue.jobs.map((job) => resolve(job.inputPath)));
+  const newInputs = [];
   for (const inputPath of inputPaths) {
     const absolute = resolve(String(inputPath));
-    if (existingInputs.has(absolute)) continue;
-    existingInputs.add(absolute);
+    if (protectedPaths.has(absolute)) continue;
+    protectedPaths.add(absolute);
+    newInputs.push(absolute);
+  }
+
+  for (const path of reservedPaths) protectedPaths.add(resolve(path));
+  const usedPaths = new Set(protectedPaths);
+  for (const job of queue.jobs) usedPaths.add(resolve(job.outputPath));
+  const jobs = queue.jobs.map((job) => {
+    if (!protectedPaths.has(resolve(job.outputPath))) return job;
+    if (job.status !== "queued" && job.status !== "failed") {
+      throw new Error(`${job.outputPath} is already an output of a ${job.status} job`);
+    }
+    const outputPath = uniqueDropOutputPath(job.outputPath, usedPaths);
+    usedPaths.add(outputPath);
+    return { ...job, outputPath };
+  });
+  for (const absolute of newInputs) {
     const outputPath = uniqueDropOutputPath(
       suggestDropOutputPath(absolute, outputDirectory),
-      usedOutputs
+      usedPaths
     );
-    usedOutputs.add(outputPath);
-    additions.push(createDropJob({
-      id: `drop-${String(queue.jobs.length + additions.length + 1).padStart(4, "0")}`,
+    usedPaths.add(outputPath);
+    jobs.push(createDropJob({
+      id: `drop-${String(jobs.length + 1).padStart(4, "0")}`,
       inputPath: absolute,
       outputPath,
       settings: queue.settings
     }));
   }
-  return { ...queue, jobs: [...queue.jobs, ...additions] };
+  return { ...queue, jobs };
 }
 
 export function beginDropJob(job) {

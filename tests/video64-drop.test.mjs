@@ -75,6 +75,51 @@ test("queue output names cannot collide inside a batch", () => {
   ]);
 });
 
+test("queue outputs skip later inputs even when choosing numbered names", () => {
+  const queue = enqueueDropInputs(
+    createDropQueue(),
+    ["movie.mp4", "movie.v64", "movie.2.v64", "movie.mkv"]
+  );
+  assert.deepEqual(queue.jobs.map((job) => job.outputPath), [
+    resolve("movie.3.v64"),
+    resolve("movie.encoded.v64"),
+    resolve("movie.2.encoded.v64"),
+    resolve("movie.4.v64")
+  ]);
+});
+
+test("queue outputs in a shared directory avoid earlier inputs and outputs", () => {
+  const queue = enqueueDropInputs(createDropQueue(), ["out/movie.v64", "out/movie.2.mov"]);
+  const next = enqueueDropInputs(queue, ["source/movie.mp4", "./out/movie.v64"], {
+    outputDirectory: "out"
+  });
+  assert.equal(queue.jobs.length, 2);
+  assert.deepEqual(next.jobs.map((job) => job.outputPath), [
+    resolve("out/movie.encoded.v64"),
+    resolve("out/movie.2.v64"),
+    resolve("out/movie.3.v64")
+  ]);
+});
+
+test("queue outputs move out of the way of later drops without changing the old queue", () => {
+  const queue = enqueueDropInputs(createDropQueue(), ["movie.mp4", "movie.mkv"]);
+  const first = queue.jobs[0];
+  const next = enqueueDropInputs(queue, ["movie.v64"]);
+  assert.equal(first.outputPath, resolve("movie.v64"));
+  assert.deepEqual(next.jobs[0], { ...first, outputPath: resolve("movie.3.v64") });
+  assert.equal(next.jobs[1], queue.jobs[1]);
+  assert.equal(next.jobs[2].outputPath, resolve("movie.encoded.v64"));
+});
+
+test("queue outputs already in use cannot be reassigned to accommodate a drop", () => {
+  for (const status of ["running", "completed"]) {
+    const queue = enqueueDropInputs(createDropQueue(), ["movie.mp4"]);
+    queue.jobs[0].status = status;
+    assert.throws(() => enqueueDropInputs(queue, ["movie.v64"]), /already an output/);
+    assert.equal(queue.jobs[0].outputPath, resolve("movie.v64"));
+  }
+});
+
 test("source analysis derives the cell grid and discloses provisional AM1", () => {
   const job = createDropJob({ id: "drop-0001", inputPath: "speech.mp4" });
   const analysis = analyzeDropJob(job, {

@@ -19,6 +19,7 @@ import {
 import {
   analyzeDropJob,
   encodeDropVideo,
+  probeDropSource,
   runDropJob,
   runDropQueue
 } from "../apps/video64-drop/runner.mjs";
@@ -73,6 +74,26 @@ test("queue output names cannot collide inside a batch", () => {
     "/tmp/drop-output/movie.2.v64",
     "/tmp/drop-output/movie.3.v64"
   ]);
+});
+
+test("source probe prefers the video track duration over a longer container", () => {
+  const video = { codec_type: "video", width: 64, height: 48 };
+  const probe = (stream, duration = "4.0") => probeDropSource("source.mkv", {
+    spawnSyncImpl: (_program, args) => {
+      assert.match(args[args.indexOf("-show_entries") + 1], /stream_tags=duration/i);
+      return { status: 0, stdout: JSON.stringify({
+        streams: [{ ...video, ...stream }, { codec_type: "audio", duration: "4.0" }],
+        format: { duration }
+      }) };
+    }
+  });
+  assert.equal(probe({ tags: { DURATION: "00:00:00.500000000" } }).durationSeconds, 0.5);
+  assert.equal(probe({ duration: "0.25", tags: { DURATION: "00:00:00.500000000" } }).durationSeconds, 0.25);
+  assert.equal(probe({ duration: "N/A", tags: { duration: "01:02:03.125" } }).durationSeconds, 3723.125);
+  assert.equal(probe({ duration: "0", tags: { DURATION: "00:00:00.500000000" } }).durationSeconds, 0.5);
+  assert.equal(probe({ tags: { DURATION: "not a duration" } }).durationSeconds, 4);
+  assert.equal(probe({ tags: { DURATION: "00:99:00" } }).durationSeconds, 4);
+  assert.equal(probe({ duration: "N/A" }, "N/A").durationSeconds, null);
 });
 
 test("source analysis derives the cell grid and discloses provisional AM1", () => {

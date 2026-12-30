@@ -28,7 +28,9 @@ The application core provides:
 The `estimate` command creates short video-only proof encodes at deterministic
 positions across the source. The default plan uses three two-second samples at
 the start, middle, and end. Short sources automatically collapse duplicate
-sample offsets.
+sample offsets. When available, the video track duration (including Matroska
+DURATION metadata) takes precedence over the container duration, so a longer
+audio track does not make the sampler seek past the last video frame.
 
 Each sample is encoded with the selected real Video 64 settings. A fixed
 container-overhead allowance is removed from each short sample before its video

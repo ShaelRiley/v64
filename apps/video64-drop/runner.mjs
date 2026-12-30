@@ -58,11 +58,24 @@ function rateMetrics(bytes, durationTicks) {
   };
 }
 
+function positiveDuration(value) {
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+function taggedDuration(tags) {
+  // Matroska/WebM often expose per-track duration only as a DURATION tag.
+  const entry = Object.entries(tags ?? {}).find(([key]) => key.toLowerCase() === "duration");
+  const match = /^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$/.exec(String(entry?.[1] ?? ""));
+  if (!match) return null;
+  return positiveDuration(Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
+}
+
 export function probeDropSource(inputPath, { spawnSyncImpl = spawnSync } = {}) {
   const output = runProgram("ffprobe", [
     "-v", "error",
     "-show_entries",
-    "stream=index,codec_type,codec_name,width,height,duration,sample_aspect_ratio,display_aspect_ratio,channels,sample_rate:stream_side_data=rotation:format=duration",
+    "stream=index,codec_type,codec_name,width,height,duration,sample_aspect_ratio,display_aspect_ratio,channels,sample_rate:stream_side_data=rotation:stream_tags=duration:format=duration",
     "-of", "json",
     inputPath
   ], spawnSyncImpl);
@@ -72,12 +85,11 @@ export function probeDropSource(inputPath, { spawnSyncImpl = spawnSync } = {}) {
   if (!video) throw new Error("Input has no decodable video stream");
   const geometry = displayGeometryFromProbe(video);
   const audioStreams = streams.filter((stream) => stream.codec_type === "audio");
-  const durationSeconds = Number(video.duration || document.format?.duration || 0);
+  const durationSeconds = positiveDuration(video.duration) ??
+    taggedDuration(video.tags) ?? positiveDuration(document.format?.duration);
   return {
     ...geometry,
-    durationSeconds: Number.isFinite(durationSeconds) && durationSeconds > 0
-      ? durationSeconds
-      : null,
+    durationSeconds,
     videoCodec: video.codec_name || null,
     audioPresent: audioStreams.length > 0,
     audioStreams: audioStreams.map((stream) => ({

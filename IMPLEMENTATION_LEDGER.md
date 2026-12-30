@@ -438,6 +438,14 @@ Native-player base-video workflow `30680126006`, final checked head
 - [ ] Document and check Windows and macOS native-player packaging.
 - [ ] WebAssembly decoder.
 
+Video64 Drop sampled-duration regression: a synthetic Matroska source with
+0.5 seconds of video and four seconds of audio now samples the video track,
+using FFprobe's per-track DURATION metadata when the numeric duration is
+unavailable. The headless estimator produces three six-frame samples at 0,
+0.125 and 0.25 seconds instead of seeking into the trailing audio. The
+regression is covered in `tests/video64-drop-cli.test.mjs`; no bitstream,
+palette, or decoder behavior changed.
+
 First playable prerelease `v0.1.0-alpha.1`:
 
 - release:

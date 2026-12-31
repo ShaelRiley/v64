@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import process from "node:process";
 
@@ -35,9 +36,9 @@ test("the CLI exposes deterministic collision-safe queue planning", () => {
     "drop-0003"
   ]);
   assert.deepEqual(queue.jobs.map((job) => job.outputPath), [
-    "/tmp/video64-drop-plan/movie.v64",
-    "/tmp/video64-drop-plan/movie.2.v64",
-    "/tmp/video64-drop-plan/movie.3.v64"
+    resolve("/tmp/video64-drop-plan/movie.v64"),
+    resolve("/tmp/video64-drop-plan/movie.2.v64"),
+    resolve("/tmp/video64-drop-plan/movie.3.v64")
   ]);
   assert.deepEqual(queue.settings, {
     fps: "24",

@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 
 import {
   DROP_AM1_PROFILE,
@@ -49,9 +50,9 @@ test("Video64 Drop rejects settings outside the frozen product vocabulary", () =
 });
 
 test("output suggestions preserve the source directory and avoid v64 overwrite", () => {
-  assert.equal(suggestDropOutputPath("/tmp/movie.mp4"), "/tmp/movie.v64");
-  assert.equal(suggestDropOutputPath("/tmp/movie.v64"), "/tmp/movie.encoded.v64");
-  assert.equal(suggestDropOutputPath("/tmp/movie.mp4", "/tmp/out"), "/tmp/out/movie.v64");
+  assert.equal(suggestDropOutputPath("/tmp/movie.mp4"), resolve("/tmp/movie.v64"));
+  assert.equal(suggestDropOutputPath("/tmp/movie.v64"), resolve("/tmp/movie.encoded.v64"));
+  assert.equal(suggestDropOutputPath("/tmp/movie.mp4", "/tmp/out"), resolve("/tmp/out/movie.v64"));
 });
 
 test("queue ingestion is stable, sequential, and deduplicated", () => {
@@ -69,9 +70,9 @@ test("queue output names cannot collide inside a batch", () => {
     { outputDirectory: "/tmp/drop-output" }
   );
   assert.deepEqual(queue.jobs.map((job) => job.outputPath), [
-    "/tmp/drop-output/movie.v64",
-    "/tmp/drop-output/movie.2.v64",
-    "/tmp/drop-output/movie.3.v64"
+    resolve("/tmp/drop-output/movie.v64"),
+    resolve("/tmp/drop-output/movie.2.v64"),
+    resolve("/tmp/drop-output/movie.3.v64")
   ]);
 });
 
@@ -182,7 +183,10 @@ test("the proof encoder is invoked as an isolated child process", () => {
     }
   });
   assert.equal(invocation.program, process.execPath);
-  assert.match(invocation.args[0], /prototype\/js\/cli\.mjs$/);
+  assert.equal(
+    invocation.args[0],
+    fileURLToPath(new URL("../prototype/js/cli.mjs", import.meta.url))
+  );
   assert.deepEqual(invocation.args.slice(1, 4), [
     "encode",
     "/tmp/input.mp4",
